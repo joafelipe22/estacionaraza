@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Parking Pro 50</title>
+    
+    <!-- CONEXÕES PWA (O que você pediu) -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#1a1a1a">
+    <script>
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js')
+          .then(() => console.log("App Pronto para uso Offline!"))
+          .catch(err => console.log("Erro no Service Worker:", err));
+      }
+    </script>
+
+    <style>
+        body { background: #1a1a1a; color: #fff; text-align: center; font-family: sans-serif; margin: 0; overflow: hidden; touch-action: none; }
+        canvas { background: #333; border-bottom: 2px solid #444; width: 100vw; height: 60vh; display: block; }
+        .ui-top { height: 10vh; display: flex; justify-content: space-around; align-items: center; background: #222; font-weight: bold; }
+        .controls { height: 30vh; display: flex; justify-content: space-around; align-items: center; background: #111; padding: 10px; }
+        .btn-ctrl { width: 75px; height: 75px; background: #444; border: 2px solid #666; border-radius: 50%; color: white; font-size: 28px; display: flex; align-items: center; justify-content: center; user-select: none; -webkit-tap-highlight-color: transparent; }
+        .btn-ctrl:active { background: #666; transform: scale(0.9); }
+        .accel { background: #2ecc71; border-color: #27ae60; width: 70px; height: 100px; border-radius: 10px; }
+        .brake { background: #e74c3c; border-color: #c0392b; width: 70px; height: 100px; border-radius: 10px; }
+        #ranking { position: absolute; right: 10px; top: 75px; background: rgba(0,0,0,0.7); font-size: 12px; padding: 8px; border-radius: 5px; pointer-events: none; border: 1px solid #f1c40f; }
+    </style>
+</head>
+<body>
+    <div class="ui-top">
+        <div>Fase: <span id="fase" style="color:#f1c40f">1</span></div>
+        <div>Pts: <span id="score" style="color:#f1c40f">0</span></div>
+        <button onclick="toggleMute()" id="btnMute" style="background:none; border:1px solid #555; color:white;">🔈</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+    <div id="ranking">Recorde: <span id="topScore">0</span></div>
+
+    <div class="controls">
+        <div style="display:flex; gap:20px">
+            <div class="btn-ctrl" id="btnLeft">◀</div>
+            <div class="btn-ctrl" id="btnRight">▶</div>
+        </div>
+        <div style="display:flex; gap:20px">
+            <div class="btn-ctrl brake" id="btnDown">RÉ</div>
+            <div class="btn-ctrl accel" id="btnUp">GO</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight * 0.6;
+
+        let game = { level: 1, score: 0, paused: false, muted: false, winDelay: 0 };
+        let car = { x: 50, y: canvas.height/2, w: 45, h: 24, speed: 0, angle: 0, accel: 0.12, friction: 0.95, turn: 0.05 };
+        let slot = { x: canvas.width - 90, y: 100, w: 70, h: 40 };
+        let obstacles = [];
+        const keys = {};
+
+        // Toque Mobile
+        function setupBtn(id, key) {
+            const btn = document.getElementById(id);
+            btn.addEventListener('touchstart', (e) => { e.preventDefault(); keys[key] = true; });
+            btn.addEventListener('touchend', (e) => { e.preventDefault(); keys[key] = false; });
+        }
+        setupBtn('btnUp', 'ArrowUp'); setupBtn('btnDown', 'ArrowDown');
+        setupBtn('btnLeft', 'ArrowLeft'); setupBtn('btnRight', 'ArrowRight');
+
+        function initLevel() {
+            car.x = 60; car.y = canvas.height/2; car.angle = 0; car.speed = 0;
+            slot.y = 50 + Math.random() * (canvas.height - 100);
+            obstacles = [];
+            let count = Math.min(2 + Math.floor(game.level / 2), 15);
+            for (let i = 0; i < count; i++) {
+                obstacles.push({ x: 150 + Math.random() * (canvas.width - 300), y: 30 + Math.random() * (canvas.height - 60), w: 45, h: 24, color: `hsl(${Math.random()*360}, 50%, 50%)` });
+            }
+            document.getElementById('fase').innerText = game.level;
+            const top = localStorage.getItem('parkingTop') || 0;
+            document.getElementById('topScore').innerText = top;
+        }
+
+        function drawCar(x, y, w, h, angle, color, isPlayer) {
+            ctx.save();
+            ctx.translate(x, y); ctx.rotate(angle);
+            ctx.fillStyle = color;
+            ctx.beginPath(); ctx.roundRect(-w/2, -h/2, w, h, 5); ctx.fill();
+            ctx.fillStyle = "#222"; ctx.fillRect(-w/10, -h/2+4, w/2, h-8);
+            ctx.fillStyle = isPlayer ? "white" : "red";
+            ctx.fillRect(w/2-6, -h/2+3, 5, 5); ctx.fillRect(w/2-6, h/2-8, 5, 5);
+            ctx.restore();
+        }
+
+        function update() {
+            if (keys['ArrowUp']) car.speed += car.accel;
+            if (keys['ArrowDown']) car.speed -= car.accel;
+            if (Math.abs(car.speed) > 0.1) {
+                const dir = car.speed > 0 ? 1 : -1;
+                if (keys['ArrowLeft']) car.angle -= car.turn * dir;
+                if (keys['ArrowRight']) car.angle += car.turn * dir;
+            }
+            car.speed *= car.friction;
+            car.x += Math.cos(car.angle) * car.speed;
+            car.y += Math.sin(car.angle) * car.speed;
+
+            if (car.x<0 || car.x>canvas.width || car.y<0 || car.y>canvas.height) reset();
+            obstacles.forEach(obs => { if (Math.hypot(car.x - obs.x, car.y - obs.y) < 32) reset(); });
+
+            const dist = Math.hypot(car.x - (slot.x + slot.w/2), car.y - (slot.y + slot.h/2));
+            const aligned = Math.abs(car.angle % Math.PI) < 0.2;
+            if (dist < 25 && aligned && Math.abs(car.speed) < 0.15) {
+                game.winDelay++;
+                if (game.winDelay > 40) {
+                    game.score += 100;
+                    document.getElementById('score').innerText = game.score;
+                    if(game.score > (localStorage.getItem('parkingTop')||0)) localStorage.setItem('parkingTop', game.score);
+                    game.level++; game.winDelay = 0; initLevel();
+                }
+            } else { game.winDelay = 0; }
+        }
+
+        function reset() {
+            if(navigator.vibrate) navigator.vibrate(50);
+            car.x = 60; car.y = canvas.height/2; car.speed = 0; car.angle = 0;
+        }
+
+        function toggleMute() { game.muted = !game.muted; document.getElementById('btnMute').innerText = game.muted ? "🔇" : "🔈"; }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.strokeStyle = game.winDelay > 0 ? "#2ecc71" : "#f1c40f";
+            ctx.lineWidth = 3; ctx.strokeRect(slot.x, slot.y, slot.w, slot.h);
+            obstacles.forEach(obs => drawCar(obs.x, obs.y, obs.w, obs.h, 0, obs.color, false));
+            drawCar(car.x, car.y, car.w, car.h, car.angle, "#3498db", true);
+            update(); requestAnimationFrame(draw);
+        }
+
+        initLevel(); draw();
+    </script>
+</body>
+</html>
